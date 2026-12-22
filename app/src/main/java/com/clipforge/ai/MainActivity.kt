@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private var selectedVideo: Uri? = null
     private var pendingZip: File? = null
     private lateinit var urlInput: EditText
+    private lateinit var keyInput: EditText
     private lateinit var status: TextView
     private lateinit var create: Button
 
@@ -73,16 +74,39 @@ class MainActivity : Activity() {
             textSize = 13f; setTextColor(Color.LTGRAY); setPadding(0, 8, 0, 16)
         })
 
+        card.addView(TextView(this).apply {
+            text = "PROCESSING SERVER"; textSize = 11f
+            setTextColor(red); setPadding(0, 2, 0, 6)
+        })
         urlInput = EditText(this).apply {
-            hint = "Processing server URL (from setup)"
+            hint = "Your Render server URL"
             setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
             setPadding(12, 12, 12, 12)
             setBackgroundColor(Color.rgb(38, 38, 40))
             setText(getPreferences(MODE_PRIVATE).getString("api_url", ""))
         }
         card.addView(urlInput, LinearLayout.LayoutParams(-1, -2))
+
+        card.addView(TextView(this).apply {
+            text = "GEMINI API KEY"; textSize = 11f
+            setTextColor(red); setPadding(0, 16, 0, 6)
+        })
+        keyInput = EditText(this).apply {
+            hint = "Paste your Gemini API key"
+            setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setPadding(12, 12, 12, 12)
+            setBackgroundColor(Color.rgb(38, 38, 40))
+            setText(getPreferences(MODE_PRIVATE).getString("gemini_key", ""))
+        }
+        card.addView(keyInput, LinearLayout.LayoutParams(-1, -2))
+        card.addView(TextView(this).apply {
+            text = "Your key is kept in this app's private storage and sent only to the processing server above over HTTPS."
+            textSize = 11f; setTextColor(Color.GRAY); setPadding(2, 6, 2, 8)
+        })
 
         val upload = Button(this).apply { text = "CHOOSE VIDEO FILE"; isAllCaps = false }
         card.addView(upload, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
@@ -124,6 +148,7 @@ class MainActivity : Activity() {
     private fun generateShorts() {
         val uri = selectedVideo
         val base = urlInput.text.toString().trim().trimEnd('/')
+        val apiKey = keyInput.text.toString().trim()
         if (uri == null) {
             Toast.makeText(this, "Choose a video first.", Toast.LENGTH_SHORT).show()
             return
@@ -132,7 +157,14 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Enter your HTTPS processing server URL first.", Toast.LENGTH_LONG).show()
             return
         }
-        getPreferences(MODE_PRIVATE).edit().putString("api_url", base).apply()
+        if (apiKey.isBlank()) {
+            Toast.makeText(this, "Paste your Gemini API key first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("api_url", base)
+            .putString("gemini_key", apiKey)
+            .apply()
         create.isEnabled = false
         create.text = "UPLOADING & EDITING..."
         status.text = "Uploading video. Keep the app open while ClipForge edits it."
@@ -161,6 +193,7 @@ class MainActivity : Activity() {
                     .build()
                 val request = Request.Builder()
                     .url("$base/api/shorts")
+                    .header("X-Gemini-API-Key", apiKey)
                     .post(multipart)
                     .build()
                 http.newCall(request).execute().use { response ->
