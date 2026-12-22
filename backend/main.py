@@ -8,13 +8,13 @@ import time
 import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from google import genai
 from google.genai import types
 
-app = FastAPI(title="ClipForge AI API", version="0.1.0")
+app = FastAPI(title="ClipForge AI API", version="0.2.0")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
 
@@ -65,7 +65,6 @@ def make_subtitles(captions, clip_start, clip_end, output_path):
         text = str(item.get("text", "")).strip()
         if not text:
             continue
-        # Gemini timestamps are source-video timestamps.
         start = max(0, start - clip_start)
         end = min(clip_end - clip_start, end - clip_start)
         if end <= start:
@@ -78,9 +77,15 @@ def make_subtitles(captions, clip_start, clip_end, output_path):
 
 
 @app.post("/api/shorts")
-async def create_shorts(video: UploadFile = File(...), count: int = 5, duration: int = 45):
-    if not os.getenv("GEMINI_API_KEY"):
-        raise HTTPException(503, "The server owner has not configured GEMINI_API_KEY.")
+async def create_shorts(
+    video: UploadFile = File(...),
+    count: int = 5,
+    duration: int = 45,
+    gemini_api_key: str | None = Header(default=None, alias="X-Gemini-API-Key"),
+):
+    api_key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+    if not api_key:
+        raise HTTPException(401, "Paste your Gemini API key in the ClipForge app.")
     if count < 1 or count > 10 or duration < 15 or duration > 60:
         raise HTTPException(400, "Choose 1–10 clips and a duration of 15–60 seconds.")
     suffix = Path(video.filename or "upload.mp4").suffix.lower()
@@ -108,9 +113,8 @@ async def create_shorts(video: UploadFile = File(...), count: int = 5, duration:
             if video_length < 20:
                 raise HTTPException(400, "Please upload a video at least 20 seconds long.")
 
-            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            client = genai.Client(api_key=api_key)
             uploaded = client.files.upload(file=str(source))
-            # Wait until Gemini has finished processing the uploaded video.
             remote = uploaded
             for _ in range(60):
                 state = getattr(remote, "state", None)
@@ -150,8 +154,7 @@ Return fewer clips rather than weak or fabricated ones.
                 contents=[remote, prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2),
             )
-            raw = response.text or ""
-            data = json.loads(raw)
+            data = json.loads(response.text or "")
             clips = data.get("clips", [])
             if not clips:
                 raise RuntimeError("Gemini did not find suitable moments. Try another video.")
@@ -170,7 +173,6 @@ Return fewer clips rather than weak or fabricated ones.
                 srt = output_dir / f"{name}.srt"
                 mp4 = output_dir / f"{name}.mp4"
                 make_subtitles(clip.get("captions", []), start, end, srt)
-                # Crop a landscape source to a centered 9:16 frame; scale to 1080x1920.
                 vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
                 if srt.exists() and srt.stat().st_size:
                     escaped = str(srt).replace("\\", "/").replace(":", "\\:")
@@ -201,3 +203,6 @@ Return fewer clips rather than weak or fabricated ones.
         except Exception as exc:
             shutil.rmtree(temp, ignore_errors=True)
             raise HTTPException(500, f"Shorts generation failed: {str(exc)[:500]}")
+    except HTTPException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
