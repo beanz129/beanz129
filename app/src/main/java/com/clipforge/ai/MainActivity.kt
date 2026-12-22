@@ -8,7 +8,7 @@ import android.net.Uri
 import android.view.Gravity
 import android.widget.*
 import android.text.InputType
-import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -173,7 +173,7 @@ class MainActivity : Activity() {
             try {
                 val mime = contentResolver.getType(uri) ?: "video/mp4"
                 val videoBody = object : RequestBody() {
-                    override fun contentType() = MediaType.parse(mime)
+                    override fun contentType() = mime.toMediaType()
                     override fun writeTo(sink: BufferedSink) {
                         contentResolver.openInputStream(uri).use { input ->
                             if (input == null) throw IOException("Could not read the selected video.")
@@ -198,10 +198,10 @@ class MainActivity : Activity() {
                     .build()
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        val message = response.body()?.string() ?: "Server error"
+                        val message = response.body?.string() ?: "Server error"
                         throw IOException(message.take(350))
                     }
-                    val body = response.body() ?: throw IOException("The server returned an empty file.")
+                    val body = response.body ?: throw IOException("The server returned an empty file.")
                     val file = File(cacheDir, "ClipForge_Shorts.zip")
                     body.byteStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
                     pendingZip = file
