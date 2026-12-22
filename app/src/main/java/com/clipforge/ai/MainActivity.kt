@@ -85,7 +85,7 @@ class MainActivity : Activity() {
             setSingleLine(true)
             setPadding(12, 12, 12, 12)
             setBackgroundColor(Color.rgb(38, 38, 40))
-            setText(getPreferences(MODE_PRIVATE).getString("api_url", ""))
+            setText(getPreferences(MODE_PRIVATE).getString("api_url", "https://clipforge-ai-api-qff7.onrender.com"))
         }
         card.addView(urlInput, LinearLayout.LayoutParams(-1, -2))
 
