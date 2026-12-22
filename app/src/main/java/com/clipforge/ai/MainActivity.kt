@@ -3,19 +3,42 @@ package com.clipforge.ai
 import android.app.Activity
 import android.os.Bundle
 import android.graphics.Color
+import android.content.Intent
+import android.net.Uri
 import android.view.Gravity
 import android.widget.*
 import android.text.InputType
+import okhttp3.MediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val bg = Color.rgb(9, 9, 10)
     private val panel = Color.rgb(23, 23, 25)
     private val red = Color.rgb(255, 52, 52)
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.MINUTES)
+        .writeTimeout(20, TimeUnit.MINUTES)
+        .build()
+
+    private var selectedVideo: Uri? = null
+    private var pendingZip: File? = null
+    private lateinit var urlInput: EditText
+    private lateinit var status: TextView
+    private lateinit var create: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
         window.navigationBarColor = bg
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(22, 30, 22, 24)
@@ -23,21 +46,22 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val brand = TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = "CLIPFORGE  AI"
             textSize = 27f
             setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             letterSpacing = .06f
-        }
-        content.addView(brand)
+        })
         content.addView(TextView(this).apply {
             text = "TURN LONG VIDEOS INTO SHORTS"
             textSize = 11f; letterSpacing = .15f
             setTextColor(red); setPadding(0, 7, 0, 26)
         })
+
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(18, 18, 18, 18)
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 18, 18, 18)
             setBackgroundColor(panel)
         }
         card.addView(TextView(this).apply {
@@ -45,38 +69,46 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         card.addView(TextView(this).apply {
-            text = "Add a video you own or have permission to edit. Cloud processing will create vertical clips."
+            text = "Upload a video you own or have permission to edit. ClipForge finds the best moments, adds captions and exports vertical MP4 clips."
             textSize = 13f; setTextColor(Color.LTGRAY); setPadding(0, 8, 0, 16)
         })
-        val url = EditText(this).apply {
-            hint = "Paste YouTube link (reference only)"
+
+        urlInput = EditText(this).apply {
+            hint = "Processing server URL (from setup)"
             setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
             inputType = InputType.TYPE_TEXT_VARIATION_URI
-            setPadding(12, 12, 12, 12); setBackgroundColor(Color.rgb(38,38,40))
+            setSingleLine(true)
+            setPadding(12, 12, 12, 12)
+            setBackgroundColor(Color.rgb(38, 38, 40))
+            setText(getPreferences(MODE_PRIVATE).getString("api_url", ""))
         }
-        card.addView(url, LinearLayout.LayoutParams(-1, -2))
+        card.addView(urlInput, LinearLayout.LayoutParams(-1, -2))
+
         val upload = Button(this).apply { text = "CHOOSE VIDEO FILE"; isAllCaps = false }
         card.addView(upload, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
-        val status = TextView(this).apply {
-            text = "No video selected"; textSize = 12f; setTextColor(Color.LTGRAY)
-            setPadding(0, 12, 0, 4)
+        status = TextView(this).apply {
+            text = "No video selected"; textSize = 12f
+            setTextColor(Color.LTGRAY); setPadding(0, 12, 0, 4)
         }
         card.addView(status)
         upload.setOnClickListener {
-            val intent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply { type = "video/*" }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "video/*"
+            }
             startActivityForResult(intent, 41)
         }
-        val create = Button(this).apply {
+
+        create = Button(this).apply {
             text = "GENERATE SHORTS"; isAllCaps = false
             setTextColor(Color.WHITE); setBackgroundColor(red)
         }
         card.addView(create, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 14 })
-        create.setOnClickListener {
-            Toast.makeText(this, "Cloud processing isn't connected yet. The app needs its online processing service before it can generate clips.", Toast.LENGTH_LONG).show()
-        }
+        create.setOnClickListener { generateShorts() }
+
         content.addView(card)
         content.addView(TextView(this).apply {
-            text = "YOUR SHORTS\n\nYour finished 9:16 clips will appear here when cloud processing is connected."
+            text = "YOUR SHORTS\n\nFinished 9:16 MP4 clips will be saved as a ZIP file on your phone."
             textSize = 15f; setTextColor(Color.WHITE); setPadding(2, 28, 2, 12)
         })
         content.addView(TextView(this).apply {
@@ -89,11 +121,104 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    private fun generateShorts() {
+        val uri = selectedVideo
+        val base = urlInput.text.toString().trim().trimEnd('/')
+        if (uri == null) {
+            Toast.makeText(this, "Choose a video first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!base.startsWith("https://")) {
+            Toast.makeText(this, "Enter your HTTPS processing server URL first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("api_url", base).apply()
+        create.isEnabled = false
+        create.text = "UPLOADING & EDITING..."
+        status.text = "Uploading video. Keep the app open while ClipForge edits it."
+
+        Thread {
+            try {
+                val mime = contentResolver.getType(uri) ?: "video/mp4"
+                val videoBody = object : RequestBody() {
+                    override fun contentType() = MediaType.parse(mime)
+                    override fun writeTo(sink: BufferedSink) {
+                        contentResolver.openInputStream(uri).use { input ->
+                            if (input == null) throw IOException("Could not read the selected video.")
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                sink.write(buffer, 0, n)
+                            }
+                        }
+                    }
+                }
+                val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("count", "5")
+                    .addFormDataPart("duration", "45")
+                    .addFormDataPart("video", "upload.mp4", videoBody)
+                    .build()
+                val request = Request.Builder()
+                    .url("$base/api/shorts")
+                    .post(multipart)
+                    .build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val message = response.body()?.string() ?: "Server error"
+                        throw IOException(message.take(350))
+                    }
+                    val body = response.body() ?: throw IOException("The server returned an empty file.")
+                    val file = File(cacheDir, "ClipForge_Shorts.zip")
+                    body.byteStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                    pendingZip = file
+                }
+                runOnUiThread {
+                    status.text = "Your Shorts are ready. Choose where to save the ZIP."
+                    create.text = "SAVE MY SHORTS"
+                    create.isEnabled = true
+                    val save = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/zip"
+                        putExtra(Intent.EXTRA_TITLE, "ClipForge_Shorts.zip")
+                    }
+                    startActivityForResult(save, 42)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Could not create Shorts: ${e.message ?: "Connection error"}"
+                    create.text = "TRY AGAIN"
+                    create.isEnabled = true
+                }
+            }
+        }.start()
+    }
+
     @Deprecated("Deprecated in Android")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 41 && resultCode == RESULT_OK) {
-            Toast.makeText(this, "Video selected. Cloud processing still needs to be connected.", Toast.LENGTH_LONG).show()
+            selectedVideo = data?.data
+            selectedVideo?.let { uri ->
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                catch (_: Exception) {}
+                status.text = "Video selected: ${uri.lastPathSegment ?: "Ready to upload"}"
+            }
+        } else if (requestCode == 42 && resultCode == RESULT_OK) {
+            val destination = data?.data
+            val source = pendingZip
+            if (destination != null && source != null) {
+                try {
+                    contentResolver.openOutputStream(destination)?.use { out ->
+                        source.inputStream().use { input -> input.copyTo(out) }
+                    } ?: throw IOException("Could not save the ZIP.")
+                    status.text = "Saved! Open the ZIP in your Downloads/files app and extract the Shorts."
+                    Toast.makeText(this, "ClipForge Shorts saved.", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    status.text = "Save failed: ${e.message}"
+                }
+            }
+            create.text = "GENERATE SHORTS"
         }
     }
 }
