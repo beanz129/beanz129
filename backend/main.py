@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from google import genai
 from google.genai import types
 
@@ -86,8 +87,9 @@ async def create_shorts(video: UploadFile = File(...), count: int = 5, duration:
     if suffix not in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}:
         suffix = ".mp4"
 
-    with tempfile.TemporaryDirectory(prefix="clipforge_") as temp:
-        work = Path(temp)
+    temp = tempfile.mkdtemp(prefix="clipforge_")
+    work = Path(temp)
+    try:
         source = work / f"source{suffix}"
         size = 0
         with source.open("wb") as out:
@@ -191,9 +193,11 @@ Return fewer clips rather than weak or fabricated ones.
             return FileResponse(
                 str(archive), media_type="application/zip",
                 filename="ClipForge_Shorts.zip",
-                background=None
+                background=BackgroundTask(shutil.rmtree, temp, ignore_errors=True)
             )
         except HTTPException:
+            shutil.rmtree(temp, ignore_errors=True)
             raise
         except Exception as exc:
+            shutil.rmtree(temp, ignore_errors=True)
             raise HTTPException(500, f"Shorts generation failed: {str(exc)[:500]}")
